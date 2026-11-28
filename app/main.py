@@ -1,20 +1,25 @@
-import socket  # noqa: F401
+import socket 
+import threading
 
+def handle_connection(conn):
+    buf = b""
+    try:
+        while True:
+            chunk = conn.recv(1024)
+            if not chunk:
+                break
+            conn.sendall(b"+PONG\r\n")
+
+    except (ConnectionResetError,BrokenPipeError):\
+        pass
+    finally:
+        conn.close()
 
 def main():
-    # You can use print statements as follows for debugging, they'll be visible when running tests.
-    print("Logs from your program will appear here!")
+    with socket.create_server(("localhost",6379),reuse_port=True) as server:
+        while True:
+            conn , _ = server.accept()
+            threading.Thread(target=handle_connection,args=(conn,)).start()
 
-    # Uncomment the code below to pass the first stage
-    #
-    server_socket = socket.create_server(("localhost", 6379), reuse_port=True)
-    connection, _ = server_socket.accept()
-    while True:
-        data = connection.recv(1024) #1024 the maximum amounts of bits that can be recieved
-        if not data:
-            break
-        connection.sendall(b"+PONG\r\n")
-
-
-if __name__ == "__main__":
+if __name__ =="__main__":
     main()
