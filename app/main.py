@@ -65,7 +65,7 @@ def handle_clients(conn):
 
                 lists[key].append(value)
                 length = len(lists[key])
-                conn.sendall(f"{length}\r\n".encode())
+                conn.sendall(f":{length}\r\n".encode())
             else:
                 conn.sendall(f"-ERR unknown command {command}\r\n")
     except(ConnectionResetError,BrokenPipeError):
