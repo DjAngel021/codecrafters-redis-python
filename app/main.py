@@ -117,12 +117,14 @@ def handle_clients(conn):
                 length = len(lists[key])
                 conn.sendall(f":{length}\r\n".encode())
 
+            
             elif command == "LRANGE":
                 if len(words) < 4:
                     conn.sendall(
-                        b"-ERR wrong number of arguments for 'lrange;\r\n"
+                        b"-ERR wrong number of arguments for 'lrange' command\r\n"
                     )
                     continue
+
                 key = words[1]
                 start = int(words[2])
                 stop = int(words[3])
@@ -130,25 +132,37 @@ def handle_clients(conn):
                 if key not in lists:
                     conn.sendall(b"*0\r\n")
                     continue
+
                 current_list = lists[key]
                 length = len(current_list)
+
+                # Convert negative indexes
                 if start < 0:
                     start += length
-                if stop <0:
+
+                if stop < 0:
                     stop += length
 
-                start = max(start,0)
-                stop = min(stop,length-1)
+                # Adjust indexes to valid bounds
+                start = max(start, 0)
+                stop = min(stop, length - 1)
 
+                # Empty range
                 if start >= length or start > stop:
                     conn.sendall(b"*0\r\n")
                     continue
-                result = current_list[start:stop+1]
 
+                # Extract requested elements
+                result = current_list[start:stop + 1]
+
+                # Build RESP array
                 response = f"*{len(result)}\r\n"
+
                 for value in result:
-                    response += f"${len(value.encode())}\r\n"
+                    response += f"${len(value.encode())}\r\n{value}\r\n"
+
                 conn.sendall(response.encode())
+
 
             # Unknown command
             else:
