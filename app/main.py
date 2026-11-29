@@ -124,8 +124,8 @@ def handle_clients(conn):
                     )
                     continue
                 key = words[1]
-                start = words[2]
-                stop = words[3]
+                start = int(words[2])
+                stop = int(words[3])
 
                 if key not in lists:
                     conn.sendall(b"*0\r\n")
@@ -149,7 +149,7 @@ def handle_clients(conn):
                 for value in result:
                     response += f"${len(value.encode())}\r\n"
                 conn.sendall(response.encode())
-                
+
             # Unknown command
             else:
                 conn.sendall(
