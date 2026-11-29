@@ -117,6 +117,39 @@ def handle_clients(conn):
                 length = len(lists[key])
                 conn.sendall(f":{length}\r\n".encode())
 
+            elif command == "LRANGE":
+                if len(words) < 4:
+                    conn.sendall(
+                        b"-ERR wrong number of arguments for 'lrange;\r\n"
+                    )
+                    continue
+                key = words[1]
+                start = words[2]
+                stop = words[3]
+
+                if key not in lists:
+                    conn.sendall(b"*0\r\n")
+                    continue
+                current_list = lists[key]
+                length = len(current_list)
+                if start < 0:
+                    start += length
+                if stop <0:
+                    stop += length
+
+                start = max(start,0)
+                stop = min(stop,length-1)
+
+                if start >= length or start > stop:
+                    conn.sendall(b"*0\r\n")
+                    continue
+                result = current_list[start:stop+1]
+
+                response = f"*{len(result)}\r\n"
+                for value in result:
+                    response += f"${len(value.encode())}\r\n"
+                conn.sendall(response.encode())
+                
             # Unknown command
             else:
                 conn.sendall(
