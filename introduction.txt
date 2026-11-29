@@ -1,0 +1,531 @@
+# Redis — Learning Notes
+
+## 1. What is Redis?
+
+Redis is an in-memory key-value data store.
+
+It stores data using a key and a value, similar to a Python dictionary.
+
+```python
+storage = {
+    "cat": "meow!",
+    "name": "Dalwin"
+}
+```
+
+A key identifies the value associated with it.
+
+For example:
+
+```text
+SET cat meow!
+GET cat
+```
+
+The first command stores the value. The second retrieves it.
+
+---
+
+## 2. Redis commands
+
+### PING
+
+PING is the simplest Redis command.
+
+It is used to check whether Redis is alive and responding, similar to checking someone's breathing to see if they're alive.
+
+Client command:
+
+```text
+PING
+```
+
+The raw request received by the server is usually:
+
+```text
+*1\r\n$4\r\nPING\r\n
+```
+
+This is the RESP encoding of the PING command.
+
+The server can return:
+
+```text
++PONG\r\n
+```
+
+The client interprets this as the simple string:
+
+```text
+PONG
+```
+
+In our implementation:
+
+```python
+elif command == "PING":
+    connection.sendall(b"+PONG\r\n")
+```
+
+### ECHO
+
+ECHO returns the message supplied by the client.
+
+Example:
+
+```text
+ECHO hello
+```
+
+The server returns:
+
+```text
+$5\r\nhello\r\n
+```
+
+ECHO does not store anything. It simply returns the argument.
+
+### SET
+
+SET stores a value under a key.
+
+Example:
+
+```text
+SET cat meow!
+```
+
+The server stores:
+
+```python
+storage["cat"] = "meow!"
+```
+
+The dictionary now contains:
+
+```python
+{
+    "cat": "meow!"
+}
+```
+
+The server responds:
+
+```text
++OK\r\n
+```
+
+### GET
+
+GET retrieves the value associated with a key.
+
+Example:
+
+```text
+GET cat
+```
+
+The server looks up:
+
+```python
+storage["cat"]
+```
+
+If the value is `"meow!"`, the server responds:
+
+```text
+$5\r\nmeow!\r\n
+```
+
+If the key does not exist, the server responds:
+
+```text
+$-1\r\n
+```
+
+This represents a null bulk string in the RESP format used by our tutorial.
+
+---
+
+## 3. RESP — Redis Serialization Protocol
+
+RESP is the format Redis uses to exchange messages between clients and servers.
+
+It allows the client and server to understand how commands and responses are structured.
+
+The client does not necessarily send plain text like:
+
+```text
+PING
+```
+
+Instead, it sends the command encoded using RESP.
+
+### RESP array
+
+A command can be encoded as an array of bulk strings.
+
+For example:
+
+```text
+*3\r\n
+$3\r\n
+SET\r\n
+$3\r\n
+cat\r\n
+$5\r\n
+meow!\r\n
+```
+
+This represents:
+
+```text
+SET cat meow!
+```
+
+### Understanding the symbols
+
+| Symbol | Meaning |
+|---|---|
+| `*` | Array |
+| `$` | Bulk string |
+| `+` | Simple string |
+| `-` | Error |
+| `:` | Integer |
+
+The number after `*` indicates how many elements the array contains.
+
+The number after `$` indicates the number of bytes in the bulk string.
+
+For example:
+
+```text
+$5\r\nmeow!\r\n
+```
+
+Means:
+
+- `$` — bulk string
+- `5` — five bytes
+- `\r\n` — separator
+- `meow!` — actual value
+- `\r\n` — terminator
+
+RESP lengths are measured in bytes, not Python characters.
+
+---
+
+## 4. Python sockets
+
+Sockets allow programs to communicate over a network.
+
+Our Redis server uses sockets to receive commands from clients and send responses back.
+
+### accept()
+
+```python
+connection, address = server.accept()
+```
+
+`accept()` waits for a client to connect.
+
+When a client connects, it returns:
+
+- `connection` — the socket used to communicate with that client
+- `address` — the client's network address
+
+The listening socket accepts connections. The returned connection socket handles communication with that particular client.
+
+### recv()
+
+```python
+data = connection.recv(1024)
+```
+
+Receives up to 1024 bytes from the client.
+
+It returns bytes, not a Python string.
+
+If the client disconnects normally, `recv()` returns:
+
+```python
+b""
+```
+
+### sendall()
+
+```python
+connection.sendall(b"+PONG\r\n")
+```
+
+Sends the response bytes to the client.
+
+`sendall()` continues sending until all the supplied bytes have been sent or an error occurs.
+
+### close()
+
+```python
+connection.close()
+```
+
+Closes the connection socket.
+
+---
+
+## 5. Parsing the RESP request
+
+Our current parser:
+
+```python
+def parse(data):
+    data_parts = data.decode().split("\r\n")
+    return data_parts[2::2]
+```
+
+The parser converts the received bytes into a string, splits it using CRLF, and selects the actual command arguments.
+
+### Example: SET
+
+Raw request:
+
+```text
+*3\r\n$3\r\nSET\r\n$3\r\ncat\r\n$5\r\nmeow!\r\n
+```
+
+After splitting:
+
+```python
+[
+    "*3",
+    "$3",
+    "SET",
+    "$3",
+    "cat",
+    "$5",
+    "meow!",
+    ""
+]
+```
+
+The slice:
+
+```python
+data_parts[2::2]
+```
+
+means:
+
+- Start at index 2
+- Continue until the end
+- Select every second element
+
+It selects:
+
+```python
+data_parts[2]  # "SET"
+data_parts[4]  # "cat"
+data_parts[6]  # "meow!"
+```
+
+The parser returns:
+
+```python
+["SET", "cat", "meow!"]
+```
+
+Therefore:
+
+```python
+words[0]  # "SET"
+words[1]  # "cat"
+words[2]  # "meow!"
+```
+
+The `$3` is not `words[1]` because the parser skips the RESP metadata.
+
+This parser is a shortcut for the simple commands we are learning. A complete RESP parser must understand the protocol structure instead of relying on fixed indexes.
+
+---
+
+## 6. How our Redis server processes commands
+
+The general flow:
+
+1. A client connects.
+2. The server accepts the connection.
+3. The server receives bytes using `recv()`.
+4. The parser converts the RESP request into command arguments.
+5. The server identifies the command.
+6. The command is executed.
+7. The server sends a RESP response.
+8. The server waits for the next command.
+
+Our command handling:
+
+```python
+words = parse(data)
+command = words[0].upper()
+```
+
+The first element is the command name.
+
+We use `.upper()` so commands such as `set`, `Set`, and `SET` can be treated the same.
+
+---
+
+## 7. Our current command handler
+
+```python
+def handle_client(connection):
+    while True:
+        data = connection.recv(1024)
+
+        if not data:
+            break
+
+        words = parse(data)
+        command = words[0].upper()
+
+        if command == "SET":
+            storage[words[1]] = words[2]
+            connection.sendall(b"+OK\r\n")
+
+        elif command == "GET":
+            if words[1] not in storage:
+                connection.sendall(b"$-1\r\n")
+            else:
+                value = storage[words[1]]
+                answer = (
+                    f"${len(value.encode())}\r\n"
+                    f"{value}\r\n"
+                )
+                connection.sendall(answer.encode())
+
+        elif command == "ECHO":
+            value = words[1]
+            answer = f"${len(value.encode())}\r\n{value}\r\n"
+            connection.sendall(answer.encode())
+
+        elif command == "PING":
+            connection.sendall(b"+PONG\r\n")
+
+    connection.close()
+```
+
+The storage dictionary is shared by the command handler, so values can remain available between requests.
+
+---
+
+## 8. Handling multiple clients
+
+A Redis server must be able to handle multiple clients.
+
+The listening socket accepts connections:
+
+```python
+connection, address = server.accept()
+```
+
+However, a single client handler that processes requests in a blocking loop will normally handle one client at a time unless the server uses concurrency.
+
+One approach is to create a separate thread for each client:
+
+```python
+thread = threading.Thread(
+    target=handle_client,
+    args=(connection,)
+)
+
+thread.start()
+```
+
+The server can then accept another client while the previous client is being handled by its own thread.
+
+Conceptually:
+
+```text
+Listening server
+    |
+    ├── Client 1 → Thread 1 → handle_client()
+    |
+    ├── Client 2 → Thread 2 → handle_client()
+    |
+    └── Client 3 → Thread 3 → handle_client()
+```
+
+Each client has its own connection socket, but the clients can share the same storage dictionary.
+
+---
+
+## 9. Important networking concepts
+
+### TCP is a byte stream
+
+TCP does not guarantee that one `recv()` call corresponds to one command.
+
+A command might arrive in multiple pieces, or multiple commands might arrive together.
+
+For example, the client sends:
+
+```text
+SET cat meow!
+GET cat
+```
+
+The server might receive both commands in one `recv()` call.
+
+It might also receive only part of the first command.
+
+A robust Redis implementation needs to buffer incoming bytes and parse complete RESP messages.
+
+### In-memory storage
+
+Our dictionary stores data in memory.
+
+This means:
+
+- Data is available while the server is running.
+- Multiple clients can access the same dictionary.
+- Data is lost when the server process stops.
+- This implementation does not yet provide persistence.
+
+### RESP parsing and serialization
+
+Parsing converts a RESP request into a structure our program can work with.
+
+Serialization converts the result of a command into a RESP response that the client understands.
+
+These are separate responsibilities:
+
+```text
+Client request
+      ↓
+RESP parser
+      ↓
+Command handler
+      ↓
+RESP response
+      ↓
+Client
+```
+
+---
+
+## 10. What we have learned today
+
+We have implemented the basic ideas behind a Redis server:
+
+- PING — test whether the server responds
+- ECHO — return a supplied message
+- SET — store a value
+- GET — retrieve a value
+- RESP — protocol used to exchange commands and responses
+- Sockets — network communication between client and server
+- Parsing — extract command arguments from RESP
+- Dictionary storage — maintain key-value data
+- Client handling — receive commands and send responses
+- Concurrency — allow multiple clients to be handled independently
+
+The main idea:
+
+A Redis server receives a protocol-encoded command, parses it, executes the command against its data store, and sends a protocol-encoded response back to the client.
