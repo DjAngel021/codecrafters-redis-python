@@ -110,7 +110,8 @@ def handle_clients(conn):
                     lists[key] = []
 
                 # Append element
-                lists[key].append(value)
+                for value in words[2:]:
+                    lists[key].append(value)
 
                 # Return list length
                 length = len(lists[key])
