@@ -212,6 +212,19 @@ def handle_clients(conn):
                         break
 
                     time.sleep(0.01)
+            elif command == "TYPE":
+                if len(words) < 2:
+                    conn.sendall(b"-ERR not enough arguments\r\n")
+                    continue
+
+                key = words[1]
+
+                if key in storage:
+                    conn.sendall(b"+string\r\n")
+                else:
+                    conn.sendall(b"+none\r\n")
+
+
 
     except(ConnectionResetError,BrokenPipeError):
         pass
