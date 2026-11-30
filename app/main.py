@@ -139,7 +139,21 @@ def handle_clients(conn):
                 else:
                     length = len(lists[key])
                     conn.sendall(f":{length}\r\n".encode())                
-                
+            elif command == "LPOP":
+                if len(words) < 2:
+                    conn.sendall(
+                        b"-ERR not enough arguments\r\n"
+                    )
+                    continue
+                key = words[1]
+                if not lists[key] or key not in lists:
+                    conn.sendall(b"$-1\r\n")
+                else:
+                    lpop = lists[key].pop(0)
+                    answer = f"${len(lpop.encode())}\r\n{lpop}\r\n"
+                    conn.sendall(answer.encode())
+
+
     except(ConnectionResetError,BrokenPipeError):
         pass
     finally:
