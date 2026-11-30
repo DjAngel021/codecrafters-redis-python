@@ -4,7 +4,7 @@ import time
 storage = {}
 expiry = {}
 lists = {}
-
+streams = {}
 def parse(data):
     data_parts = data.decode().split("\r\n")
     return data_parts[2::2]
@@ -223,6 +223,38 @@ def handle_clients(conn):
                     conn.sendall(b"+string\r\n")
                 else:
                     conn.sendall(b"+none\r\n")
+            elif command == "XADD":
+                if len(words) < 5 or (len(words) - 3) % 2 != 0:
+                    conn.sendall(b"-ERR wrong number of arguments\r\n")
+                    continue
+
+                key = words[1]
+                entry_id = words[2]
+                field_values = words[3:]
+
+                fields = {}
+
+                for i in range(0, len(field_values), 2):
+                    field = field_values[i]
+                    value = field_values[i + 1]
+                    fields[field] = value
+
+                if key not in streams:
+                    streams[key] = []
+
+                entry = {
+                    "id": entry_id,
+                    "fields": fields
+                }
+
+                streams[key].append(entry)
+
+                response = (
+                    f"${len(entry_id.encode())}\r\n"
+                    f"{entry_id}\r\n"
+                )
+
+                conn.sendall(response.encode())
 
 
 
