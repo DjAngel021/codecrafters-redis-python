@@ -135,10 +135,10 @@ def handle_clients(conn):
                 key = words[1]
 
                 if key not in lists:
-                    conn.sendall(b"*0\r\n")
+                    conn.sendall(b":0\r\n")
                 else:
-                    length = len(key)
-                    conn.sendall(f":{length}\r\n")                
+                    length = len(lists[key])
+                    conn.sendall(f":{length}\r\n".encode())                
                 
     except(ConnectionResetError,BrokenPipeError):
         pass
