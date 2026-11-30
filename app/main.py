@@ -126,6 +126,19 @@ def handle_clients(conn):
 
                 length = len(lists[key])
                 conn.sendall(f":{length}\r\n".encode())
+            elif command == "LLEN":
+                if len(words)<2:
+                    conn.sendall(
+                        b"-ERR not proper arguments\r\n"
+                    )
+                    continue
+                key = words[1]
+
+                if key not in lists:
+                    conn.sendall(b"*0\r\n")
+                else:
+                    length = len(key)
+                    conn.sendall(f":{length}\r\n")                
                 
     except(ConnectionResetError,BrokenPipeError):
         pass
