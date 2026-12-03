@@ -5,237 +5,119 @@ import time
 
 
 class RedisServer:
+
     def __init__(self, host="localhost", port=6379):
-        # Server configuration
         self.host = host
         self.port = port
 
-        # Shared storage
         self.storage = {}
         self.expiry = {}
         self.lists = {}
+        self.streams = {}
 
-        # Command dispatch table
-        self.commands = {
-            "PING": self._ping,
-            "ECHO": self._echo,
-            "SET": self._set,
-            "GET": self._get,
-            "RPUSH": self._rpush,
-            "LRANGE": self._lrange,
-            "LPUSH": self._lpush,
-            "LLEN": self._llen,
-            "LPOP": self._lpop,
-            "BLPOP": self._blpop,
-        }
-
-    # -------------------------
-    # RESP parsing
-    # -------------------------
-
-    def _parse(self, data):
-        data_parts = data.decode("utf-8").split("\r\n")
+    def parse(self, data):
+        data_parts = data.decode().split("\r\n")
         return data_parts[2::2]
 
-    # -------------------------
-    # RESP response builders
-    # -------------------------
+    def formats(self, response_type, value=None):
+        if response_type == "simple":
+            return f"+{value}\r\n".encode()
 
-    def _bulk_string(self, value):
-        encoded = value.encode("utf-8")
+        elif response_type == "bulk":
+            if value is None:
+                return b"$-1\r\n"
 
-        return (
-            f"${len(encoded)}\r\n".encode()
-            + encoded
-            + b"\r\n"
-        )
+            return (
+                f"${len(value.encode())}\r\n{value}\r\n"
+            ).encode()
 
-    def _array_response(self, items):
-        response = f"*{len(items)}\r\n".encode()
+        elif response_type == "integer":
+            return f":{value}\r\n".encode()
 
-        for item in items:
-            response += self._bulk_string(item)
+        elif response_type == "error":
+            return f"-ERR {value}\r\n".encode()
 
-        return response
+        elif response_type == "array":
+            if not value:
+                return b"*0\r\n"
 
-    def _integer_response(self, value):
-        return f":{value}\r\n".encode()
+            return f"*{len(value)}\r\n".encode()
 
-    def _simple_error(self, message):
-        return f"-ERR {message}\r\n".encode()
+        elif response_type == "null_array":
+            return b"*-1\r\n"
 
-    # -------------------------
-    # Error handling
-    # -------------------------
+    def check_expiry(self, key):
+        if key in self.expiry:
+            if time.monotonic() >= self.expiry[key]:
+                self.storage.pop(key, None)
+                self.expiry.pop(key, None)
 
-    def _error_response(self, command, error_type="wrong_args"):
-        errors = {
-            "wrong_args": {
-                "SET": "wrong number of arguments for 'set' command",
-                "GET": "wrong number of arguments for 'get' command",
-                "ECHO": "wrong number of arguments for 'echo' command",
-                "RPUSH": "wrong number of arguments for 'rpush' command",
-                "LPUSH": "wrong number of arguments for 'lpush' command",
-                "LRANGE": "wrong number of arguments for 'lrange' command",
-                "LLEN": "wrong number of arguments for 'llen' command",
-                "LPOP": "wrong number of arguments for 'lpop' command",
-                "BLPOP": "wrong number of arguments for 'blpop' command",
-            },
-            "syntax": {
-                "SET": "syntax error",
-            },
-            "invalid_count": {
-                "LPOP": "count must be positive",
-            },
-        }
+    def ping(self, conn):
+        conn.sendall(self.formats("simple", "PONG"))
 
-        message = errors.get(error_type, {}).get(
-            command,
-            "invalid command arguments"
-        )
-
-        return self._simple_error(message)
-
-    # -------------------------
-    # Client handling
-    # -------------------------
-
-    def _handle_client(self, conn):
-        try:
-            while True:
-                data = conn.recv(1024)
-
-                if not data:
-                    break
-
-                words = self._parse(data)
-
-                if not words:
-                    continue
-
-                # Extract command only once
-                command = words[0].upper()
-
-                # Pass command and arguments to dispatcher
-                response = self._execute_command(command, words)
-
-                conn.sendall(response)
-
-        except (ConnectionResetError, BrokenPipeError):
-            pass
-
-        finally:
-            conn.close()
-
-    # -------------------------
-    # Command dispatcher
-    # -------------------------
-
-    def _execute_command(self, command, words):
-        handler = self.commands.get(command)
-
-        if handler is None:
-            return self._simple_error("unknown command")
-
-        return handler(command, words)
-
-    # -------------------------
-    # String commands
-    # -------------------------
-
-    def _ping(self, command, words):
-        return b"+PONG\r\n"
-
-    def _echo(self, command, words):
+    def echo(self, conn, words):
         if len(words) < 2:
-            return self._error_response(command)
+            conn.sendall(
+                self.formats("error", "not enough arguments for echo")
+            )
+            return
 
         value = words[1]
+        conn.sendall(self.formats("bulk", value))
 
-        return self._bulk_string(value)
-
-    def _set(self, command, words):
+    def set(self, conn, words):
         if len(words) < 3:
-            return self._error_response(command)
+            conn.sendall(
+                self.formats("error", "not enough arguments for set")
+            )
+            return
 
         key = words[1]
         value = words[2]
 
-        expiry_type = None
-        expiry_value = None
-
-        # Validate optional expiry arguments first
-        if len(words) > 3:
-            if len(words) != 5:
-                return self._error_response(command, "syntax")
-
-            expiry_type = words[3].upper()
-
-            if expiry_type != "PX":
-                return self._error_response(command, "syntax")
-
-            try:
-                expiry_value = int(words[4])
-            except ValueError:
-                return self._error_response(command, "syntax")
-
-            if expiry_value <= 0:
-                return self._error_response(command, "syntax")
-
-        # Store value after validation
-        self.storage[key] = value
-
-        # Remove previous expiry
         self.expiry.pop(key, None)
 
-        if expiry_type == "PX":
+        if len(words) > 3 and words[3].upper() == "PX":
+            if len(words) < 5:
+                conn.sendall(
+                    self.formats("error", "missing PX expiration")
+                )
+                return
+
+            milliseconds = int(words[4])
+
             self.expiry[key] = (
-                time.monotonic() + expiry_value / 1000
+                time.monotonic() + milliseconds / 1000
             )
 
-        return b"+OK\r\n"
+        self.storage[key] = value
 
-    def _get(self, command, words):
+        conn.sendall(self.formats("simple", "OK"))
+
+    def get(self, conn, words):
         if len(words) < 2:
-            return self._error_response(command)
+            conn.sendall(
+                self.formats("error", "not enough arguments for get")
+            )
+            return
 
         key = words[1]
 
-        # Check key expiry
-        if (
-            key in self.expiry
-            and time.monotonic() >= self.expiry[key]
-        ):
-            self.storage.pop(key, None)
-            self.expiry.pop(key, None)
+        self.check_expiry(key)
 
         if key not in self.storage:
-            return b"$-1\r\n"
+            conn.sendall(self.formats("bulk", None))
+        else:
+            conn.sendall(
+                self.formats("bulk", self.storage[key])
+            )
 
-        value = self.storage[key]
-
-        return self._bulk_string(value)
-
-    # -------------------------
-    # List commands
-    # -------------------------
-
-    def _rpush(self, command, words):
+    def rpush(self, conn, words):
         if len(words) < 3:
-            return self._error_response(command)
-
-        key = words[1]
-
-        if key not in self.lists:
-            self.lists[key] = []
-
-        self.lists[key].extend(words[2:])
-
-        return self._integer_response(len(self.lists[key]))
-
-    def _lpush(self, command, words):
-        if len(words) < 3:
-            return self._error_response(command)
+            conn.sendall(
+                self.formats("error", "not enough arguments for rpush")
+            )
+            return
 
         key = words[1]
 
@@ -243,29 +125,30 @@ class RedisServer:
             self.lists[key] = []
 
         for value in words[2:]:
-            self.lists[key].insert(0, value)
+            self.lists[key].append(value)
 
-        return self._integer_response(len(self.lists[key]))
+        conn.sendall(
+            self.formats("integer", len(self.lists[key]))
+        )
 
-    def _lrange(self, command, words):
+    def lrange(self, conn, words):
         if len(words) < 4:
-            return self._error_response(command)
+            conn.sendall(
+                self.formats("error", "not proper arguments for lrange")
+            )
+            return
 
         key = words[1]
-
-        try:
-            start = int(words[2])
-            stop = int(words[3])
-        except ValueError:
-            return self._simple_error("value is not an integer")
+        start = int(words[2])
+        stop = int(words[3])
 
         if key not in self.lists:
-            return b"*0\r\n"
+            conn.sendall(self.formats("array", []))
+            return
 
-        current_list = self.lists[key]
-        length = len(current_list)
+        current_lists = self.lists[key]
+        length = len(current_lists)
 
-        # Convert negative indexes
         if start < 0:
             start += length
 
@@ -275,120 +158,292 @@ class RedisServer:
         start = max(start, 0)
         stop = min(stop, length - 1)
 
-        if start >= length or start > stop:
-            return b"*0\r\n"
+        if start > stop:
+            conn.sendall(self.formats("array", []))
+            return
 
-        result = current_list[start:stop + 1]
+        result = current_lists[start:stop + 1]
 
-        return self._array_response(result)
+        response = self.formats("array", result)
 
-    def _llen(self, command, words):
-        if len(words) < 2:
-            return self._error_response(command)
+        for value in result:
+            response += self.formats("bulk", value)
+
+        conn.sendall(response)
+
+    def lpush(self, conn, words):
+        if len(words) < 3:
+            conn.sendall(
+                self.formats("error", "not enough arguments for lpush")
+            )
+            return
 
         key = words[1]
 
-        length = len(self.lists.get(key, []))
+        if key not in self.lists:
+            self.lists[key] = []
 
-        return self._integer_response(length)
+        for value in words[2:]:
+            self.lists[key].insert(0, value)
 
-    def _lpop(self, command, words):
+        conn.sendall(
+            self.formats("integer", len(self.lists[key]))
+        )
+
+    def llen(self, conn, words):
         if len(words) < 2:
-            return self._error_response(command)
+            conn.sendall(
+                self.formats("error", "not enough arguments for llen")
+            )
+            return
+
+        key = words[1]
+
+        if key not in self.lists:
+            conn.sendall(self.formats("integer", 0))
+            return
+
+        conn.sendall(
+            self.formats("integer", len(self.lists[key]))
+        )
+
+    def lpop(self, conn, words):
+        if len(words) < 2:
+            conn.sendall(
+                self.formats("error", "not enough arguments for lpop")
+            )
+            return
 
         key = words[1]
 
         if key not in self.lists or not self.lists[key]:
             if len(words) >= 3:
-                return b"*0\r\n"
+                conn.sendall(self.formats("array", []))
+            else:
+                conn.sendall(self.formats("bulk", None))
+            return
 
-            return b"$-1\r\n"
-
-        # LPOP key
         if len(words) == 2:
             value = self.lists[key].pop(0)
 
-            return self._bulk_string(value)
-
-        # LPOP key count
-        try:
-            count = int(words[2])
-        except ValueError:
-            return self._simple_error("value is not an integer")
-
-        if count <= 0:
-            return self._error_response(
-                command,
-                "invalid_count"
+            conn.sendall(
+                self.formats("bulk", value)
             )
 
-        removed = []
+        else:
+            count = int(words[2])
 
-        for _ in range(min(count, len(self.lists[key]))):
-            removed.append(self.lists[key].pop(0))
+            if count < 0:
+                conn.sendall(
+                    self.formats(
+                        "error",
+                        "count must not be less than 0"
+                    )
+                )
+                return
 
-        return self._array_response(removed)
+            removed = []
 
-    def _blpop(self, command, words):
+            for _ in range(min(count, len(self.lists[key]))):
+                removed.append(self.lists[key].pop(0))
+
+            response = self.formats("array", removed)
+
+            for value in removed:
+                response += self.formats("bulk", value)
+
+            conn.sendall(response)
+
+    def blpop(self, conn, words):
         if len(words) < 3:
-            return self._error_response(command)
+            conn.sendall(
+                self.formats("error", "not enough arguments")
+            )
+            return
 
         key = words[1]
-
-        try:
-            timeout = float(words[2])
-        except ValueError:
-            return self._simple_error("timeout is not a number")
-
-        if timeout < 0:
-            return self._simple_error("timeout must be non-negative")
-
+        timeout = float(words[2])
         start = time.monotonic()
 
         while True:
-            # Return an item if the list has data
             if self.lists.get(key):
                 value = self.lists[key].pop(0)
 
-                return self._array_response([key, value])
+                response = self.formats("array", [key, value])
 
-            # Timeout of 0 means wait indefinitely
-            if (
-                timeout != 0
-                and time.monotonic() - start >= timeout
-            ):
-                return b"*-1\r\n"
+                for item in [key, value]:
+                    response += self.formats("bulk", item)
+
+                conn.sendall(response)
+                return
+
+            if timeout != 0 and time.monotonic() - start >= timeout:
+                conn.sendall(self.formats("null_array"))
+                return
 
             time.sleep(0.01)
 
-    # -------------------------
-    # Server startup
-    # -------------------------
+    def type(self, conn, words):
+        if len(words) < 2:
+            conn.sendall(
+                self.formats("error", "not enough arguments")
+            )
+            return
+
+        key = words[1]
+
+        self.check_expiry(key)
+
+        if key in self.storage:
+            response = "string"
+
+        elif key in self.lists:
+            response = "list"
+
+        elif key in self.streams:
+            response = "stream"
+
+        else:
+            response = "none"
+
+        conn.sendall(self.formats("simple", response))
+
+    
+def xadd(self, conn, words):
+    if len(words) < 5 or (len(words) - 3) % 2 != 0:
+        conn.sendall(
+            self.formats("error", "wrong number of arguments")
+        )
+        return
+
+    key = words[1]
+    entry_id = words[2]
+    field_values = words[3:]
+
+    # Split the new ID into milliseconds and sequence number
+    try:
+        milliseconds, sequence = map(int, entry_id.split("-"))
+    except ValueError:
+        conn.sendall(
+            self.formats("error", "Invalid stream ID specified")
+        )
+        return
+
+    # The ID must be greater than 0-0
+    if milliseconds == 0 and sequence == 0:
+        conn.sendall(
+            self.formats("error", "The ID specified in XADD must be greater than 0-0")
+        )
+        return
+
+    # Compare against the last entry in the stream
+    if key in self.streams and self.streams[key]:
+        last_id = self.streams[key][-1]["id"]
+        last_milliseconds, last_sequence = map(int, last_id.split("-"))
+
+        if (milliseconds, sequence) <= (last_milliseconds, last_sequence):
+            conn.sendall(
+                self.formats(
+                    "error",
+                    "The ID specified in XADD is equal or smaller than the target stream top item"
+                )
+            )
+            return
+
+    # Build the fields dictionary
+    fields = {}
+
+    for i in range(0, len(field_values), 2):
+        field = field_values[i]
+        value = field_values[i + 1]
+        fields[field] = value
+
+    # Create the stream if it doesn't exist
+    if key not in self.streams:
+        self.streams[key] = []
+
+    entry = {
+        "id": entry_id,
+        "fields": fields
+    }
+
+    self.streams[key].append(entry)
+
+    conn.sendall(
+        self.formats("bulk", entry_id)
+    )
+
+
+    def handle_clients(self, conn):
+        try:
+            while True:
+                data = conn.recv(1024)
+
+                if not data:
+                    break
+
+                words = self.parse(data)
+                command = words[0].upper()
+
+                if command == "PING":
+                    self.ping(conn)
+
+                elif command == "ECHO":
+                    self.echo(conn, words)
+
+                elif command == "SET":
+                    self.set(conn, words)
+
+                elif command == "GET":
+                    self.get(conn, words)
+
+                elif command == "RPUSH":
+                    self.rpush(conn, words)
+
+                elif command == "LRANGE":
+                    self.lrange(conn, words)
+
+                elif command == "LPUSH":
+                    self.lpush(conn, words)
+
+                elif command == "LLEN":
+                    self.llen(conn, words)
+
+                elif command == "LPOP":
+                    self.lpop(conn, words)
+
+                elif command == "BLPOP":
+                    self.blpop(conn, words)
+
+                elif command == "TYPE":
+                    self.type(conn, words)
+
+                elif command == "XADD":
+                    self.xadd(conn, words)
+
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+
+        finally:
+            conn.close()
 
     def start(self):
         with socket.create_server(
             (self.host, self.port),
             reuse_port=True
-        ) as server_socket:
-
-            print(
-                f"Redis server listening on "
-                f"{self.host}:{self.port}"
-            )
+        ) as server:
 
             while True:
-                conn, addr = server_socket.accept()
+                conn, _ = server.accept()
 
-                print(f"Connected to {addr}")
-
-                client_thread = threading.Thread(
-                    target=self._handle_client,
+                thread = threading.Thread(
+                    target=self.handle_clients,
                     args=(conn,)
                 )
 
-                client_thread.start()
+                thread.start()
 
 
 if __name__ == "__main__":
-    redis_server = RedisServer()
-    redis_server.start()
+    redis = RedisServer()
+    redis.start()

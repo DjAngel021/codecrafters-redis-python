@@ -3,313 +3,447 @@ import socket
 import threading
 import time
 
-storage = {}
-expiry = {}
-lists = {}
-streams = {}
 
+class RedisServer:
 
-def parse(data):
-    data_parts = data.decode().split("\r\n")
-    return data_parts[2::2]
+    def __init__(self, host="localhost", port=6379):
+        self.host = host
+        self.port = port
 
+        self.storage = {}
+        self.expiry = {}
+        self.lists = {}
+        self.streams = {}
 
-def handle_clients(conn):
-    try:
-        while True:
-            data = conn.recv(1024)
+    def parse(self, data):
+        data_parts = data.decode().split("\r\n")
+        return data_parts[2::2]
 
-            if not data:
-                break
+    def formats(self, response_type, value=None):
+        if response_type == "simple":
+            return f"+{value}\r\n".encode()
 
-            words = parse(data)
-            command = words[0].upper()
+        elif response_type == "bulk":
+            if value is None:
+                return b"$-1\r\n"
 
-            if command == "PING":
-                conn.sendall(b"+PONG\r\n")
+            return (
+                f"${len(value.encode())}\r\n{value}\r\n"
+            ).encode()
 
-            elif command == "ECHO":
-                if len(words) < 2:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
+        elif response_type == "integer":
+            return f":{value}\r\n".encode()
 
-                value = words[1]
-                answer = f"${len(value.encode())}\r\n{value}\r\n"
-                conn.sendall(answer.encode())
+        elif response_type == "error":
+            return f"-ERR {value}\r\n".encode()
 
-            elif command == "SET":
-                if len(words) < 3:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
+        elif response_type == "array":
+            if not value:
+                return b"*0\r\n"
 
-                key = words[1]
-                value = words[2]
+            return f"*{len(value)}\r\n".encode()
 
-                storage[key] = value
-                expiry.pop(key, None)
+        elif response_type == "null_array":
+            return b"*-1\r\n"
 
-                if len(words) >= 5 and words[3].upper() == "PX":
-                    milliseconds = int(words[4])
-                    expiry[key] = (
-                        time.monotonic() + milliseconds / 1000
-                    )
+    def check_expiry(self, key):
+        if key in self.expiry:
+            if time.monotonic() >= self.expiry[key]:
+                self.storage.pop(key, None)
+                self.expiry.pop(key, None)
 
-                conn.sendall(b"+OK\r\n")
+    def ping(self, conn):
+        conn.sendall(self.formats("simple", "PONG"))
 
-            elif command == "GET":
-                if len(words) < 2:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
+    def echo(self, conn, words):
+        if len(words) < 2:
+            conn.sendall(
+                self.formats("error", "not enough arguments for echo")
+            )
+            return
 
-                key = words[1]
+        value = words[1]
+        conn.sendall(self.formats("bulk", value))
 
-                if key in expiry and time.monotonic() >= expiry[key]:
-                    storage.pop(key, None)
-                    expiry.pop(key, None)
+    def set(self, conn, words):
+        if len(words) < 3:
+            conn.sendall(
+                self.formats("error", "not enough arguments for set")
+            )
+            return
 
-                if key not in storage:
-                    conn.sendall(b"$-1\r\n")
-                else:
-                    value = storage[key]
-                    answer = f"${len(value.encode())}\r\n{value}\r\n"
-                    conn.sendall(answer.encode())
+        key = words[1]
+        value = words[2]
 
-            elif command == "RPUSH":
-                if len(words) < 3:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
+        self.expiry.pop(key, None)
 
-                key = words[1]
-
-                if key not in lists:
-                    lists[key] = []
-
-                for value in words[2:]:
-                    lists[key].append(value)
-
-                length = len(lists[key])
-                answer = f":{length}\r\n"
-                conn.sendall(answer.encode())
-
-            elif command == "LRANGE":
-                if len(words) < 4:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
-
-                key = words[1]
-                start = int(words[2])
-                stop = int(words[3])
-
-                if key not in lists:
-                    conn.sendall(b"*0\r\n")
-                    continue
-
-                current_list = lists[key]
-                length = len(current_list)
-
-                if start < 0:
-                    start += length
-
-                if stop < 0:
-                    stop += length
-
-                start = max(start, 0)
-                stop = min(stop, length - 1)
-
-                if start >= length or start > stop:
-                    conn.sendall(b"*0\r\n")
-                    continue
-
-                result = current_list[start:stop + 1]
-
-                response = f"*{len(result)}\r\n"
-
-                for value in result:
-                    response += (
-                        f"${len(value.encode())}\r\n"
-                        f"{value}\r\n"
-                    )
-
-                conn.sendall(response.encode())
-
-            elif command == "LPUSH":
-                if len(words) < 3:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
-
-                key = words[1]
-
-                if key not in lists:
-                    lists[key] = []
-
-                for value in words[2:]:
-                    lists[key].insert(0, value)
-
-                length = len(lists[key])
-                conn.sendall(f":{length}\r\n".encode())
-
-            elif command == "LLEN":
-                if len(words) < 2:
-                    conn.sendall(b"-ERR not proper arguments\r\n")
-                    continue
-
-                key = words[1]
-
-                if key not in lists:
-                    conn.sendall(b":0\r\n")
-                else:
-                    length = len(lists[key])
-                    conn.sendall(f":{length}\r\n".encode())
-
-            elif command == "LPOP":
-                if len(words) < 2:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
-
-                key = words[1]
-
-                if key not in lists or not lists[key]:
-                    if len(words) >= 3:
-                        conn.sendall(b"*0\r\n")
-                    else:
-                        conn.sendall(b"$-1\r\n")
-                    continue
-
-                if len(words) == 2:
-                    value = lists[key].pop(0)
-
-                    answer = (
-                        f"${len(value.encode())}\r\n"
-                        f"{value}\r\n"
-                    )
-
-                    conn.sendall(answer.encode())
-
-                else:
-                    count = int(words[2])
-
-                    if count <= 0:
-                        conn.sendall(b"-ERR count must be positive\r\n")
-                        continue
-
-                    removed = []
-
-                    for _ in range(min(count, len(lists[key]))):
-                        removed.append(lists[key].pop(0))
-
-                    response = f"*{len(removed)}\r\n"
-
-                    for value in removed:
-                        response += (
-                            f"${len(value.encode())}\r\n"
-                            f"{value}\r\n"
-                        )
-
-                    conn.sendall(response.encode())
-
-            elif command == "BLPOP":
-                if len(words) < 3:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
-
-                key = words[1]
-                timeout = float(words[2])
-
-                start = time.monotonic()
-
-                while True:
-                    if lists.get(key):
-                        value = lists[key].pop(0)
-
-                        response = (
-                            f"*2\r\n"
-                            f"${len(key.encode())}\r\n{key}\r\n"
-                            f"${len(value.encode())}\r\n{value}\r\n"
-                        )
-
-                        conn.sendall(response.encode())
-                        break
-
-                    if timeout != 0 and time.monotonic() - start >= timeout:
-                        conn.sendall(b"*-1\r\n")
-                        break
-
-                    time.sleep(0.01)
-
-            elif command == "TYPE":
-                if len(words) < 2:
-                    conn.sendall(b"-ERR not enough arguments\r\n")
-                    continue
-
-                key = words[1]
-
-                # Remove the key if its expiry has passed.
-                if key in expiry and time.monotonic() >= expiry[key]:
-                    storage.pop(key, None)
-                    expiry.pop(key, None)
-
-                if key in storage:
-                    conn.sendall(b"+string\r\n")
-                elif key in streams:
-                    conn.sendall(b"+stream\r\n")
-                else:
-                    conn.sendall(b"+none\r\n")
-
-            elif command == "XADD":
-                if len(words) < 5 or (len(words) - 3) % 2 != 0:
-                    conn.sendall(b"-ERR wrong number of arguments\r\n")
-                    continue
-
-                key = words[1]
-                entry_id = words[2]
-                field_values = words[3:]
-
-                fields = {}
-
-                for i in range(0, len(field_values), 2):
-                    field = field_values[i]
-                    value = field_values[i + 1]
-                    fields[field] = value
-
-                if key not in streams:
-                    streams[key] = []
-
-                entry = {
-                    "id": entry_id,
-                    "fields": fields
-                }
-
-                streams[key].append(entry)
-
-                response = (
-                    f"${len(entry_id.encode())}\r\n"
-                    f"{entry_id}\r\n"
+        if len(words) > 3 and words[3].upper() == "PX":
+            if len(words) < 5:
+                conn.sendall(
+                    self.formats("error", "missing PX expiration")
                 )
+                return
 
-                conn.sendall(response.encode())
+            milliseconds = int(words[4])
 
-    except (ConnectionResetError, BrokenPipeError):
-        pass
-
-    finally:
-        conn.close()
-
-
-def main():
-    with socket.create_server(
-        ("localhost", 6379),
-        reuse_port=True
-    ) as server:
-        while True:
-            conn, _ = server.accept()
-
-            thread = threading.Thread(
-                target=handle_clients,
-                args=(conn,)
+            self.expiry[key] = (
+                time.monotonic() + milliseconds / 1000
             )
 
-            thread.start()
+        self.storage[key] = value
+
+        conn.sendall(self.formats("simple", "OK"))
+
+    def get(self, conn, words):
+        if len(words) < 2:
+            conn.sendall(
+                self.formats("error", "not enough arguments for get")
+            )
+            return
+
+        key = words[1]
+
+        self.check_expiry(key)
+
+        if key not in self.storage:
+            conn.sendall(self.formats("bulk", None))
+        else:
+            conn.sendall(
+                self.formats("bulk", self.storage[key])
+            )
+
+    def rpush(self, conn, words):
+        if len(words) < 3:
+            conn.sendall(
+                self.formats("error", "not enough arguments for rpush")
+            )
+            return
+
+        key = words[1]
+
+        if key not in self.lists:
+            self.lists[key] = []
+
+        for value in words[2:]:
+            self.lists[key].append(value)
+
+        conn.sendall(
+            self.formats("integer", len(self.lists[key]))
+        )
+
+    def lrange(self, conn, words):
+        if len(words) < 4:
+            conn.sendall(
+                self.formats("error", "not proper arguments for lrange")
+            )
+            return
+
+        key = words[1]
+        start = int(words[2])
+        stop = int(words[3])
+
+        if key not in self.lists:
+            conn.sendall(self.formats("array", []))
+            return
+
+        current_lists = self.lists[key]
+        length = len(current_lists)
+
+        if start < 0:
+            start += length
+
+        if stop < 0:
+            stop += length
+
+        start = max(start, 0)
+        stop = min(stop, length - 1)
+
+        if start > stop:
+            conn.sendall(self.formats("array", []))
+            return
+
+        result = current_lists[start:stop + 1]
+
+        response = self.formats("array", result)
+
+        for value in result:
+            response += self.formats("bulk", value)
+
+        conn.sendall(response)
+
+    def lpush(self, conn, words):
+        if len(words) < 3:
+            conn.sendall(
+                self.formats("error", "not enough arguments for lpush")
+            )
+            return
+
+        key = words[1]
+
+        if key not in self.lists:
+            self.lists[key] = []
+
+        for value in words[2:]:
+            self.lists[key].insert(0, value)
+
+        conn.sendall(
+            self.formats("integer", len(self.lists[key]))
+        )
+
+    def llen(self, conn, words):
+        if len(words) < 2:
+            conn.sendall(
+                self.formats("error", "not enough arguments for llen")
+            )
+            return
+
+        key = words[1]
+
+        if key not in self.lists:
+            conn.sendall(self.formats("integer", 0))
+            return
+
+        conn.sendall(
+            self.formats("integer", len(self.lists[key]))
+        )
+
+    def lpop(self, conn, words):
+        if len(words) < 2:
+            conn.sendall(
+                self.formats("error", "not enough arguments for lpop")
+            )
+            return
+
+        key = words[1]
+
+        if key not in self.lists or not self.lists[key]:
+            if len(words) >= 3:
+                conn.sendall(self.formats("array", []))
+            else:
+                conn.sendall(self.formats("bulk", None))
+            return
+
+        if len(words) == 2:
+            value = self.lists[key].pop(0)
+
+            conn.sendall(
+                self.formats("bulk", value)
+            )
+
+        else:
+            count = int(words[2])
+
+            if count < 0:
+                conn.sendall(
+                    self.formats(
+                        "error",
+                        "count must not be less than 0"
+                    )
+                )
+                return
+
+            removed = []
+
+            for _ in range(min(count, len(self.lists[key]))):
+                removed.append(self.lists[key].pop(0))
+
+            response = self.formats("array", removed)
+
+            for value in removed:
+                response += self.formats("bulk", value)
+
+            conn.sendall(response)
+
+    def blpop(self, conn, words):
+        if len(words) < 3:
+            conn.sendall(
+                self.formats("error", "not enough arguments")
+            )
+            return
+
+        key = words[1]
+        timeout = float(words[2])
+        start = time.monotonic()
+
+        while True:
+            if self.lists.get(key):
+                value = self.lists[key].pop(0)
+
+                response = self.formats("array", [key, value])
+
+                for item in [key, value]:
+                    response += self.formats("bulk", item)
+
+                conn.sendall(response)
+                return
+
+            if timeout != 0 and time.monotonic() - start >= timeout:
+                conn.sendall(self.formats("null_array"))
+                return
+
+            time.sleep(0.01)
+
+    def type(self, conn, words):
+        if len(words) < 2:
+            conn.sendall(
+                self.formats("error", "not enough arguments")
+            )
+            return
+
+        key = words[1]
+
+        self.check_expiry(key)
+
+        if key in self.storage:
+            response = "string"
+
+        elif key in self.lists:
+            response = "list"
+
+        elif key in self.streams:
+            response = "stream"
+
+        else:
+            response = "none"
+
+        conn.sendall(self.formats("simple", response))
+
+    
+def xadd(self, conn, words):
+    if len(words) < 5 or (len(words) - 3) % 2 != 0:
+        conn.sendall(
+            self.formats("error", "wrong number of arguments")
+        )
+        return
+
+    key = words[1]
+    entry_id = words[2]
+    field_values = words[3:]
+
+    # Split the new ID into milliseconds and sequence number
+    try:
+        milliseconds, sequence = map(int, entry_id.split("-"))
+    except ValueError:
+        conn.sendall(
+            self.formats("error", "Invalid stream ID specified")
+        )
+        return
+
+    # The ID must be greater than 0-0
+    if milliseconds == 0 and sequence == 0:
+        conn.sendall(
+            self.formats("error", "The ID specified in XADD must be greater than 0-0")
+        )
+        return
+
+    # Compare against the last entry in the stream
+    if key in self.streams and self.streams[key]:
+        last_id = self.streams[key][-1]["id"]
+        last_milliseconds, last_sequence = map(int, last_id.split("-"))
+
+        if (milliseconds, sequence) <= (last_milliseconds, last_sequence):
+            conn.sendall(
+                self.formats(
+                    "error",
+                    "The ID specified in XADD is equal or smaller than the target stream top item"
+                )
+            )
+            return
+
+    # Build the fields dictionary
+    fields = {}
+
+    for i in range(0, len(field_values), 2):
+        field = field_values[i]
+        value = field_values[i + 1]
+        fields[field] = value
+
+    # Create the stream if it doesn't exist
+    if key not in self.streams:
+        self.streams[key] = []
+
+    entry = {
+        "id": entry_id,
+        "fields": fields
+    }
+
+    self.streams[key].append(entry)
+
+    conn.sendall(
+        self.formats("bulk", entry_id)
+    )
+
+
+    def handle_clients(self, conn):
+        try:
+            while True:
+                data = conn.recv(1024)
+
+                if not data:
+                    break
+
+                words = self.parse(data)
+                command = words[0].upper()
+
+                if command == "PING":
+                    self.ping(conn)
+
+                elif command == "ECHO":
+                    self.echo(conn, words)
+
+                elif command == "SET":
+                    self.set(conn, words)
+
+                elif command == "GET":
+                    self.get(conn, words)
+
+                elif command == "RPUSH":
+                    self.rpush(conn, words)
+
+                elif command == "LRANGE":
+                    self.lrange(conn, words)
+
+                elif command == "LPUSH":
+                    self.lpush(conn, words)
+
+                elif command == "LLEN":
+                    self.llen(conn, words)
+
+                elif command == "LPOP":
+                    self.lpop(conn, words)
+
+                elif command == "BLPOP":
+                    self.blpop(conn, words)
+
+                elif command == "TYPE":
+                    self.type(conn, words)
+
+                elif command == "XADD":
+                    self.xadd(conn, words)
+
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+
+        finally:
+            conn.close()
+
+    def start(self):
+        with socket.create_server(
+            (self.host, self.port),
+            reuse_port=True
+        ) as server:
+
+            while True:
+                conn, _ = server.accept()
+
+                thread = threading.Thread(
+                    target=self.handle_clients,
+                    args=(conn,)
+                )
+
+                thread.start()
 
 
 if __name__ == "__main__":
-    main()
+    redis = RedisServer()
+    redis.start()
