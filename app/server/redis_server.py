@@ -74,28 +74,28 @@ class RedisServer:
                     strings.get(self, conn, words)
 
                 elif command == "RPUSH":
-                    lists.rpush(conn, words)
+                    lists.rpush(self,conn, words)
 
                 elif command == "LRANGE":
-                    lists.lrange(conn, words)
+                    lists.lrange(self,conn, words)
 
                 elif command == "LPUSH":
-                    lists.lpush(conn, words)
+                    lists.lpush(self,conn, words)
 
                 elif command == "LLEN":
-                    lists.llen(conn, words)
+                    lists.llen(self,conn, words)
 
                 elif command == "LPOP":
-                    lists.lpop(conn, words)
+                    lists.lpop(self,conn, words)
 
                 elif command == "BLPOP":
-                    lists.blpop(conn, words)
+                    lists.blpop(self,conn, words)
 
                 elif command == "TYPE":
-                    streams.type(conn, words)
+                    streams.type(self,conn, words)
 
                 elif command == "XADD":
-                    streams.xadd(conn, words)
+                    streams.xadd(self,conn, words)
 
         except (ConnectionResetError, BrokenPipeError):
             pass
