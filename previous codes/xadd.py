@@ -1,3 +1,4 @@
+import time
 def xadd(self, conn, words):
     if len(words) < 5 or (len(words) - 3) % 2 != 0:
         conn.sendall(
@@ -9,28 +10,48 @@ def xadd(self, conn, words):
     entry_id = words[2]
     field_values = words[3:]
 
-    # Split the new ID into milliseconds and sequence number
     try:
-        milliseconds, sequence = entry_id.split("-")
-        milliseconds = int(milliseconds)
+        # Case 1: Automatically generate the entire ID
+        if entry_id == "*":
+            milliseconds = int(time.time() * 1000)
+            sequence = 0
 
-        # Auto-generate sequence number
-        if sequence == "*":
-
-            if key not in self.streams or not self.streams[key]:
-                sequence = 1 if milliseconds == 0 else 0
-
-            else:
+            # Check the last entry in the stream
+            if key in self.streams and self.streams[key]:
                 last_id = self.streams[key][-1]["id"]
-                last_milliseconds, last_sequence = map(int, last_id.split("-"))
+
+                last_milliseconds, last_sequence = map(
+                    int, last_id.split("-")
+                )
 
                 if milliseconds == last_milliseconds:
                     sequence = last_sequence + 1
-                else:
-                    sequence = 0
 
         else:
-            sequence = int(sequence)
+            # Case 2: Split the ID into milliseconds and sequence
+            milliseconds, sequence = entry_id.split("-")
+            milliseconds = int(milliseconds)
+
+            # Auto-generate only the sequence number
+            if sequence == "*":
+
+                if key not in self.streams or not self.streams[key]:
+                    sequence = 1 if milliseconds == 0 else 0
+
+                else:
+                    last_id = self.streams[key][-1]["id"]
+
+                    last_milliseconds, last_sequence = map(
+                        int, last_id.split("-")
+                    )
+
+                    if milliseconds == last_milliseconds:
+                        sequence = last_sequence + 1
+                    else:
+                        sequence = 0
+
+            else:
+                sequence = int(sequence)
 
     except ValueError:
         conn.sendall(
@@ -44,14 +65,20 @@ def xadd(self, conn, words):
     # The ID must be greater than 0-0
     if milliseconds == 0 and sequence == 0:
         conn.sendall(
-            self.formats("error", "The ID specified in XADD must be greater than 0-0")
+            self.formats(
+                "error",
+                "The ID specified in XADD must be greater than 0-0"
+            )
         )
         return
 
     # Compare against the last entry in the stream
     if key in self.streams and self.streams[key]:
         last_id = self.streams[key][-1]["id"]
-        last_milliseconds, last_sequence = map(int, last_id.split("-"))
+
+        last_milliseconds, last_sequence = map(
+            int, last_id.split("-")
+        )
 
         if (milliseconds, sequence) <= (last_milliseconds, last_sequence):
             conn.sendall(
@@ -74,13 +101,16 @@ def xadd(self, conn, words):
     if key not in self.streams:
         self.streams[key] = []
 
+    # Create the entry
     entry = {
         "id": entry_id,
         "fields": fields
     }
 
+    # Store the entry
     self.streams[key].append(entry)
 
+    # Return the generated ID
     conn.sendall(
         self.formats("bulk", entry_id)
     )

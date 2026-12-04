@@ -307,8 +307,7 @@ class RedisServer:
             response = "none"
 
         conn.sendall(self.formats("simple", response))
-    
-    
+       
     def xadd(self, conn, words):
         if len(words) < 5 or (len(words) - 3) % 2 != 0:
             conn.sendall(
@@ -320,34 +319,48 @@ class RedisServer:
         entry_id = words[2]
         field_values = words[3:]
 
-        # Split the new ID into milliseconds and sequence number
         try:
-            milliseconds, sequence = entry_id.split("-")
-            milliseconds = int(milliseconds)
+            # Case 1: Automatically generate the entire ID
+            if entry_id == "*":
+                milliseconds = int(time.time() * 1000)
+                sequence = 0
 
-            # Auto-generate sequence number
-            if sequence == "*":
-
-                # If the stream is empty
-                if key not in self.streams or not self.streams[key]:
-                    sequence = 1 if milliseconds == 0 else 0
-
-                else:
-                    # Get the last entry's ID
+                # Check the last entry in the stream
+                if key in self.streams and self.streams[key]:
                     last_id = self.streams[key][-1]["id"]
 
                     last_milliseconds, last_sequence = map(
                         int, last_id.split("-")
                     )
 
-                    # Generate the next sequence number
                     if milliseconds == last_milliseconds:
                         sequence = last_sequence + 1
-                    else:
-                        sequence = 0
 
             else:
-                sequence = int(sequence)
+                # Case 2: Split the ID into milliseconds and sequence
+                milliseconds, sequence = entry_id.split("-")
+                milliseconds = int(milliseconds)
+
+                # Auto-generate only the sequence number
+                if sequence == "*":
+
+                    if key not in self.streams or not self.streams[key]:
+                        sequence = 1 if milliseconds == 0 else 0
+
+                    else:
+                        last_id = self.streams[key][-1]["id"]
+
+                        last_milliseconds, last_sequence = map(
+                            int, last_id.split("-")
+                        )
+
+                        if milliseconds == last_milliseconds:
+                            sequence = last_sequence + 1
+                        else:
+                            sequence = 0
+
+                else:
+                    sequence = int(sequence)
 
         except ValueError:
             conn.sendall(
@@ -355,7 +368,7 @@ class RedisServer:
             )
             return
 
-        # Construct the actual ID
+        # Construct the actual entry ID
         entry_id = f"{milliseconds}-{sequence}"
 
         # The ID must be greater than 0-0
@@ -410,7 +423,6 @@ class RedisServer:
         conn.sendall(
             self.formats("bulk", entry_id)
         )
-
 
 
     def handle_clients(self, conn):
