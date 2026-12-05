@@ -11,6 +11,7 @@ def rpush(server, conn, words):
     conn.sendall(server.formats("integer", len(server.lists[key])))
 
 
+
 def lrange(server, conn, words):
     key = words[1]
     start = int(words[2])
@@ -20,14 +21,24 @@ def lrange(server, conn, words):
         conn.sendall(server.formats("array", []))
         return
 
-    values = server.lists[key][start:end + 1]
+    items = server.lists[key]
+    length = len(items)
 
-    response = server.formats("array", values)
+    # Convert negative indexes into positive indexes
+    if start < 0:
+        start = max(length + start, 0)
 
-    for value in values:
-        response += server.formats("bulk", value)
+    if end < 0:
+        end = length + end
 
-    conn.sendall(response)
+    # Check whether the requested range is valid
+    if start >= length or end < 0 or start > end:
+        values = []
+    else:
+        values = items[start:end + 1]
+
+    conn.sendall(server.formats("array", values))
+
 
 
 def lpush(server, conn, words):
