@@ -97,6 +97,9 @@ class RedisServer:
                 elif command == "XADD":
                     streams.xadd(self,conn, words)
 
+                elif command == "XRANGE":
+                    streams.xrange(self,conn,words)
+
         except (ConnectionResetError, BrokenPipeError):
             pass
 

@@ -23,10 +23,27 @@ def formats(response_type, value=None):
         return f"-ERR {value}\r\n".encode()
 
     elif response_type == "array":
-        if not value:
-            return b"*0\r\n"
+        def encode_array(items):
+            response = [f"*{len(items)}\r\n".encode()]
 
-        return f"*{len(value)}\r\n".encode()
+            for item in items:
+                if isinstance(item, list):
+                    response.append(encode_array(item))
+
+                elif item is None:
+                    response.append(b"$-1\r\n")
+
+                else:
+                    item = str(item).encode()
+
+                    response.append(
+                        f"${len(item)}\r\n".encode()
+                    )
+                    response.append(item + b"\r\n")
+
+            return b"".join(response)
+
+        return encode_array(value)
 
     elif response_type == "null_array":
         return b"*-1\r\n"
