@@ -53,16 +53,42 @@ def llen(server, conn, words):
     conn.sendall(server.formats("integer", len(server.lists[key])))
 
 
-def lpop(server, conn, words):
-    key = words[1]
 
-    if key not in server.lists or not server.lists[key]:
-        conn.sendall(server.formats("bulk", None))
+def lpop(server, conn, words):
+    if len(words) not in (2, 3):
+        conn.sendall(
+            server.formats("error", "wrong number of arguments")
+        )
         return
 
-    value = server.lists[key].pop(0)
+    key = words[1]
 
-    conn.sendall(server.formats("bulk", value))
+    # Original LPOP: remove one element
+    if len(words) == 2:
+
+        if key not in server.lists or not server.lists[key]:
+            conn.sendall(server.formats("bulk", None))
+            return
+
+        value = server.lists[key].pop(0)
+
+        conn.sendall(server.formats("bulk", value))
+        return
+
+    # LPOP with count: remove multiple elements
+    count = int(words[2])
+
+    if key not in server.lists or not server.lists[key]:
+        conn.sendall(server.formats("array", []))
+        return
+
+    values = []
+
+    for _ in range(min(count, len(server.lists[key]))):
+        values.append(server.lists[key].pop(0))
+
+    conn.sendall(server.formats("array", values))
+
 
 
 def blpop(server, conn, words):
