@@ -1,3 +1,4 @@
+import time
 def rpush(server, conn, words):
     key = words[1]
     values = words[2:]
@@ -65,15 +66,37 @@ def lpop(server, conn, words):
 
 
 def blpop(server, conn, words):
-    key = words[1]
-    timeout = float(words[2])
-
-    if key in server.lists and server.lists[key]:
-        value = server.lists[key].pop(0)
-
-        response = server.formats("array", [key, value])
-        response += server.formats("bulk", key)
-        response += server.formats("bulk", value)
-
-        conn.sendall(response)
+    if len(words) < 3:
+        conn.sendall(
+            server.formats("error", "wrong number of arguments")
+        )
         return
+
+    keys = words[1:-1]
+    timeout = float(words[-1])
+
+    start_time = time.monotonic()
+
+    while True:
+
+        for key in keys:
+            if key in server.lists and server.lists[key]:
+
+                value = server.lists[key].pop(0)
+
+                conn.sendall(
+                    server.formats("array", [key, value])
+                )
+                return
+
+        # Check whether the timeout has expired
+        if timeout != 0:
+            elapsed = time.monotonic() - start_time
+
+            if elapsed >= timeout:
+                conn.sendall(
+                    server.formats("null_array")
+                )
+                return
+
+        time.sleep(0.01)
